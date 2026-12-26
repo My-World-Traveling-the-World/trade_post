@@ -3,6 +3,7 @@ package dev.guoke.tradepost.mc;
 import dev.guoke.tradepost.Tradepost;
 import dev.guoke.tradepost.market.MarketData;
 import dev.guoke.tradepost.market.OfferSpec;
+import dev.guoke.tradepost.market.RecipePricer;
 import dev.guoke.tradepost.market.Stock;
 import dev.guoke.tradepost.market.StockView;
 import dev.guoke.tradepost.market.VillageMarket;
@@ -308,6 +309,7 @@ public final class Bridge {
 
         private volatile java.util.Set<String> bannedSet = null;
         private volatile List<String> allCache = null;
+        private volatile List<String> categoryIds;
         /** 配方反推出来的成本价（"龙肉炖"这种没标签的模组货靠它商品化） */
         private volatile java.util.Map<String, Double> recipePrices = null;
         /** 菜与酒的池子（每村杂货位从这儿抽，种类上千，撞车概率极低） */
@@ -394,6 +396,10 @@ public final class Bridge {
         }
 
         void clear() {
+            categories.invalidate();
+            foodItems = null;
+            categoryIds = null;
+            tagValues = null;
             tagCache.clear();
             expandCache.clear();
             derived = null;
@@ -408,6 +414,8 @@ public final class Bridge {
 
         void setRecipePrices(java.util.Map<String, Double> m) {
             this.recipePrices = m;
+            categories.invalidateListings();
+            tierCache.clear();
             this.allCache = null;
         }
 
@@ -446,25 +454,28 @@ public final class Bridge {
             List<String> c = allCache;
             if (c != null) return c;
             synchronized (this) {
-                if (allCache != null) return allCache;
-                List<String> out = new java.util.ArrayList<>();
-                try {
-                    for (class_1792 it : ITEMS) {
-                        class_2960 idn = ITEMS.method_10221(it);
-                        if (idn == null) continue;
-                        String id = idn.toString();
-                        if ("minecraft:air".equals(id) || "minecraft:emerald".equals(id)
-                                || "minecraft:emerald_block".equals(id)) continue;
-                        if (it.method_7882() <= 1) continue;              // 一刀一件的家伙不进杂货
-                        if (bannedItem(id)) continue;
-                        if (value(id) <= 0) continue;
-                        out.add(id);
-                    }
-                } catch (Throwable t) {
-                    Tradepost.LOGGER.warn("[tradepost] 生成杂货池失败", t);
+                if (allCache == null) allCache = categoryIds().stream().filter(id -> value(id) > 0).toList();
+                return allCache;
+            }
+        }
+
+        /** 全部名称先独立建好，分类定价可在交易清单尚未生成时安全查询。 */
+        @Override
+        public List<String> categoryIds() {
+            List<String> ids = categoryIds;
+            if (ids != null) return ids;
+            synchronized (this) {
+                if (categoryIds != null) return categoryIds;
+                var out = new java.util.ArrayList<String>();
+                for (class_1792 item : ITEMS) {
+                    class_2960 key = ITEMS.method_10221(item);
+                    if (key == null || item.method_7882() <= 1) continue;
+                    String id = key.toString();
+                    if ("minecraft:air".equals(id) || "minecraft:emerald".equals(id)
+                            || "minecraft:emerald_block".equals(id) || bannedItem(id)) continue;
+                    out.add(id);
                 }
-                allCache = out;
-                return out;
+                return categoryIds = List.copyOf(out);
             }
         }
 
@@ -653,19 +664,14 @@ public final class Bridge {
                 if (!isEdible(id)) return 1.0;
                 double m = dev.guoke.tradepost.market.Economy.current().foodMultiplier;
                 return m >= 1.0 ? m : 1.0;
-            } catch (Throwable t) {
+            } catch (RuntimeException t) {
                 return 1.0;
             }
         }
 
         /** 这件货所属类别的默认价（categories.json 的 "price"）；没有就 0。 */
         private double categoryPrice(String id) {
-            try {
-                dev.guoke.tradepost.market.MarketData d = Tradepost.data();
-                return d == null ? 0 : d.categories.priceOf(this, id);
-            } catch (Throwable t) {
-                return 0;
-            }
+            return categories.priceOf(this, id);
         }
 
         private double fallbackBase() {
@@ -706,7 +712,7 @@ public final class Bridge {
             int t;
             try {
                 t = dev.guoke.tradepost.market.Rarity.of(id, rawValue(id), rarityTable);
-            } catch (Throwable e) {
+            } catch (RuntimeException e) {
                 t = dev.guoke.tradepost.market.Rarity.COMMON;
             }
             tierCache.put(id, t);
@@ -803,8 +809,13 @@ public final class Bridge {
 
     /** /reload 之后物品标签会变，清掉缓存重新展开 */
     public static void clearCatalogCache() {
+        cancelWarmUp();
         CATALOG.clear();
-        dev.guoke.tradepost.market.Chain.clear();
+        GEAR_RECIPES.clear();
+        RECIPES = null;
+        DECOMP = null;
+        RecipePricer.publishDepths(null);
+        dev.guoke.tradepost.market.Chain.setRecipes(List.of());
         INDEX_TABLE = null;
         INDEX_STAMP = Long.MIN_VALUE;
         recipeLoaded = false;
@@ -929,35 +940,25 @@ public final class Bridge {
 
     /**
      * 扫一遍配方表，给没手写价 / 没标签价的物品算出成本价。
-     * 第一次开面板或第一次交易时跑一次（约几十毫秒），/tradepost reload 后会重算。
+     * 若预热尚未完成，第一次交易接管剩余扫描。重载后沿用相同定价流程。
      */
     public static void ensureRecipePrices(class_3218 world) {
         if (world == null) return;
-        if (WARM_SCAN != null) {                                 // 预热还没跑完：一次做完，免得算两遍
-            Scanner sc = WARM_SCAN;
-            while (sc.step(500) > 0) { }
-            finishWarmUp();
-        }
         if (recipeLoaded && world == recipeWorld) return;
-        synchronized (Bridge.class) {
-            if (recipeLoaded && world == recipeWorld) return;
-            try {
-                class_1863 rm = world.method_8433();                     // getRecipeManager()
-                class_5455 lookup = world.method_30349();                // getRegistryManager()（也是 WrapperLookup）
-                java.util.List<dev.guoke.tradepost.market.RecipePricer.Rec> recs = new java.util.ArrayList<>();
-                for (var entry : rm.method_8126()) {                    // values()，所有配方
-                    try {
-                        var r = entry.comp_1933();
-                        addRecipe(recs, r, lookup);
-                    } catch (Throwable ignored) {
-                        // 某个模组的自定义配方不让读就跳过它，不影响别的
-                    }
-                }
-                runPricing(world, recs);
-            } catch (Throwable t) {
-                recipeLoaded = true;                                     // 失败也别每次重试
-                Tradepost.LOGGER.warn("[tradepost] 配方定价失败（本次不启用）", t);
+        try {
+            if (WARM_WORLD != world) {
+                resetPricingWork();
+                beginWarmUp(world);
             }
+            // 首次交易需要确定价格，只接管剩余工作，已进入后台的纯数值迭代可以安全等待。
+            if (WARM_SCAN != null) {
+                while (WARM_SCAN.step(500) > 0) { }
+                submitPricing();
+            }
+            finishWarmUp();
+        } catch (RuntimeException failure) {
+            cancelWarmUp();
+            Tradepost.LOGGER.warn("[tradepost] 生成配方价格失败，下次交易重试", failure);
         }
     }
 
@@ -968,16 +969,15 @@ public final class Bridge {
      * 所以那些装备一直算不出材料价、装备回收通道也就不收它们（日志里"材料价0.00"）。
      * 这里兜一层：直接读它身上那几个 class_1856 字段（模板 / 底料 / 添加物）。
      */
-    private static void addRecipe(java.util.List<dev.guoke.tradepost.market.RecipePricer.Rec> recs,
-                                  class_1860<?> r, class_5455 lookup) {
+    private static RecipePricer.Rec readRecipe(class_1860<?> r, class_5455 lookup) {
         try {
             class_1799 out = r.method_8110(lookup);                       // getResult(lookup)
-            if (out == null || out.method_7960()) return;
+            if (out == null || out.method_7960()) return null;
             class_2960 oid = ITEMS.method_10221(out.method_7909());
-            if (oid == null) return;
+            if (oid == null) return null;
             String outId = oid.toString();
             if ("minecraft:air".equals(outId) || "minecraft:emerald".equals(outId)
-                    || "minecraft:emerald_block".equals(outId)) return;
+                    || "minecraft:emerald_block".equals(outId)) return null;
             java.util.List<class_1856> ings = new java.util.ArrayList<>(r.method_8117());
             if (ings.isEmpty()) {
                 for (java.lang.reflect.Field f : r.getClass().getDeclaredFields()) {
@@ -986,7 +986,7 @@ public final class Bridge {
                         f.setAccessible(true);
                         Object v = f.get(r);
                         if (v instanceof class_1856 ing) ings.add(ing);
-                    } catch (Throwable ignored) {
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {
                         // 读不了就跳过这个字段
                     }
                 }
@@ -995,7 +995,7 @@ public final class Bridge {
                 if (dev.guoke.tradepost.market.Cuisine.isCuisineNamespace(outId)) {
                     Tradepost.LOGGER.info("[tradepost] 配方跳过·getIngredients空 {}", outId);
                 }
-                return;
+                return null;
             }
             java.util.List<java.util.List<String>> slots = new java.util.ArrayList<>();
             for (class_1856 ing : ings) {
@@ -1008,144 +1008,136 @@ public final class Bridge {
                 if (ids.isEmpty()) continue;   // 空槽位（成形配方里空的位置）：跳过这一格，别放弃整条配方
                 slots.add(ids);
             }
-            if (slots.isEmpty()) return;     // 所有材料槽都空才算废配方
-            recs.add(new dev.guoke.tradepost.market.RecipePricer.Rec(outId, out.method_7947(), slots));
-            // 装备要回收，但材料价常常算不全（见 gearBase 的注释）：另存一份"这件装备用了哪些材料"
+            if (slots.isEmpty()) return null;     // 所有材料槽都空才算废配方
             if (CATALOG.banned(outId)) GEAR_RECIPES.putIfAbsent(outId, slots);
-        } catch (Throwable ignored) {
-            // 某个模组的自定义配方不让读就跳过它
+            return new RecipePricer.Rec(outId, out.method_7947(), slots);
+        } catch (RuntimeException ignored) {
+            // 单个自定义配方无法提供结果时跳过该配方。
+            return null;
         }
     }
 
-
-    // ── 配方定价的"分片预热"（教训：绝不能在别的线程跑） ─────────────────────
-    // 2026-11-13 01:00 那次服务端卡十分钟：后台线程在建 TagKey 时握着 Guava Interner
-    // 的段锁，而登录期的服务端/渲染线程也要建 TagKey ⇒ 三方互相等死。
-    // 现在整件事都排到服务端 tick 上，每 tick 只做几毫秒。
+    // 注册表、组件、TagKey 和世界只能由服务端读取。后台任务与服务器之间没有反向等待。
     private interface Scanner { int step(int max); }
-
     private static Scanner WARM_SCAN;
-    private static java.util.List<dev.guoke.tradepost.market.RecipePricer.Rec> WARM_RECS;
+    private static PricingBatch WARM_BATCH;
+    private static java.util.concurrent.CompletableFuture<RecipePricer.Result> WARM_RESULT;
     private static class_3218 WARM_WORLD;
     private static class_3218 WARM_PENDING;
-    private static int WARM_DELAY = -1;
+    private static int WARM_DELAY;
+    private static long scanStarted, submittedAt, longestSlice;
 
-    /**
-     * 排队等预热：等玩家真的进了世界、再过 {@code delayTicks} 个 tick 才开始。
-     * <p>登录那几十秒客户端也在建 TagKey（原版/别的模组加载生物群系标签），跟我们在同一把
-     * Guava Interner 段锁上挤，会互相堵死（2026-11-13 凌晨两次"一进世界就卡住"就是这么来的）。
-     */
+    public static void cancelWarmUp() {
+        BellBoardRequests.clear();
+        resetPricingWork();
+    }
+
+    private static void resetPricingWork() {
+        if (WARM_RESULT != null) WARM_RESULT.cancel(false);
+        WARM_PENDING = null;
+        WARM_WORLD = null;
+        WARM_SCAN = null;
+        WARM_BATCH = null;
+        WARM_RESULT = null;
+    }
+
+    /** 真正点击钟时提前开始分片，避免交互线程接管整轮扫描或等待后台结果。 */
+    static boolean pricesReadyOrSchedule(class_3218 world) {
+        if (recipeLoaded && recipeWorld == world) return true;
+        requestWarmUp(world, 0);
+        if (WARM_PENDING == world) WARM_DELAY = 0;
+        return false;
+    }
+
     public static void requestWarmUp(class_3218 world, int delayTicks) {
-        if (world == null || WARM_SCAN != null || WARM_PENDING != null) return;
+        if (world == null || WARM_WORLD != null || WARM_PENDING != null || recipeLoaded && world == recipeWorld) return;
         WARM_PENDING = world;
         WARM_DELAY = Math.max(0, delayTicks);
     }
 
-    /** 服务器起来时登记预热任务；之后每 tick 由 {@link #tickWarmUp()} 推一小片。 */
     public static void beginWarmUp(class_3218 world) {
-        if (world == null || WARM_SCAN != null) return;
-        if (recipeLoaded && world == recipeWorld) return;
-        final class_1863 rm = world.method_8433();
-        final class_5455 lookup = world.method_30349();
-        final var iter = rm.method_8126().iterator();
-        final java.util.List<dev.guoke.tradepost.market.RecipePricer.Rec> recs = new java.util.ArrayList<>();
+        if (world == null || WARM_WORLD != null || recipeLoaded && world == recipeWorld) return;
+        scanStarted = System.nanoTime();
+        longestSlice = 0L;
+        var lookup = world.method_30349();
+        var iter = world.method_8433().method_8126().iterator();
+        var batch = new PricingBatch(CATALOG.fixedIds());
         WARM_WORLD = world;
-        WARM_RECS = recs;
+        WARM_BATCH = batch;
         WARM_SCAN = max -> {
             int n = 0;
-            while (iter.hasNext() && n < max) {
-                var entry = iter.next();
+            while (n < max && iter.hasNext()) {
                 n++;
-                try {
-                    var r = entry.comp_1933();
-                    addRecipe(recs, r, lookup);
-                } catch (Throwable ignored) {
-                    // 某个模组的自定义配方不让读就跳过它
-                }
+                var recipe = readRecipe(iter.next().comp_1933(), lookup);
+                if (recipe != null) batch.capture(recipe, CATALOG::seedValue, Bridge::isEdible, Bridge::isDish);
             }
             return n;
         };
     }
 
-    /** 服务端每 tick 调一次：做 2 毫秒或 400 条，扫完立刻算价。 */
+    /** 每刻采集至多 400 条，每 16 条检查一次 2 毫秒目标。纯计算未完成时留到下一刻。 */
     public static void tickWarmUp() {
-        if (WARM_PENDING != null) {                      // 还没到点：等玩家进世界之后再说
-            if (WARM_DELAY > 0) { WARM_DELAY--; return; }
-            class_3218 w = WARM_PENDING;
+        BellBoardRequests.tick();
+        if (WARM_PENDING != null) {
+            if (WARM_DELAY-- > 0) return;
+            var world = WARM_PENDING;
             WARM_PENDING = null;
-            WARM_DELAY = -1;
-            beginWarmUp(w);
+            beginWarmUp(world);
         }
-        Scanner sc = WARM_SCAN;
-        if (sc == null) return;
-        long t0 = System.nanoTime();
-        int done = 0;
-        while (done < 400 && System.nanoTime() - t0 < 2_000_000L) {
-            int n = sc.step(100);
-            if (n <= 0) { finishWarmUp(); return; }
-            done += n;
+        if (WARM_RESULT != null) {
+            if (WARM_RESULT.isDone()) finishWarmUp();
+            return;
         }
+        if (WARM_SCAN == null) return;
+        long start = System.nanoTime();
+        for (int done = 0; done < 400 && System.nanoTime() - start < 2_000_000L; ) {
+            int scanned = WARM_SCAN.step(16);
+            if (scanned == 0) {
+                submitPricing();
+                break;
+            }
+            done += scanned;
+        }
+        longestSlice = Math.max(longestSlice, System.nanoTime() - start);
     }
 
-    private static void finishWarmUp() {
+    private static void submitPricing() {
         WARM_SCAN = null;
-        class_3218 world = WARM_WORLD;
-        java.util.List<dev.guoke.tradepost.market.RecipePricer.Rec> recs = WARM_RECS;
-        WARM_WORLD = null;
-        WARM_RECS = null;
-        if (world == null || recs == null) return;
-        try {
-            long t0 = System.nanoTime();
-            runPricing(world, recs);
-            Tradepost.LOGGER.info("[tradepost] 配方定价预热完成：{} ms（分片跑，主线程没卡住）",
-                    (System.nanoTime() - t0) / 1_000_000L);
-        } catch (Throwable t) {
-            recipeLoaded = true;
-            Tradepost.LOGGER.warn("[tradepost] 配方定价预热失败（开界面时会再试一次）", t);
-        }
+        submittedAt = System.nanoTime();
+        WARM_RESULT = java.util.concurrent.CompletableFuture.supplyAsync(WARM_BATCH::calculate);
     }
 
-    /** 扫完配方之后的重活：建拆解表、算成本价、填菜酒池。 */
-    private static void runPricing(class_3218 world, java.util.List<dev.guoke.tradepost.market.RecipePricer.Rec> recs) {
-            RECIPES = recs;
-            DECOMP = dev.guoke.tradepost.market.Decompose.build(
-                    recs, Bridge::basePrice,
-                    dev.guoke.tradepost.market.Economy.current().worldMinBase, 6);
-            INDEX_TABLE = null;
-            INDEX_STAMP = Long.MIN_VALUE;
-            dev.guoke.tradepost.market.Chain.setRecipes(recs);   // 制作链联动要用同一份配方
-            java.util.Map<String, Double> prices = dev.guoke.tradepost.market.RecipePricer.compute(
-                    CATALOG.fixedIds(), recs, CATALOG::seedValue,
-                    rec -> {
-                        // 食物不做工业折价：做饭应该增值（熟 > 生），打折会让熟肉比生肉还便宜。
-                        // craftPenalty 只给工具/装备/方块这类工业品，防止"买材料合成再卖"刷钱。
-                        return isEdible(rec.output())
-                                ? 1.0
-                                : dev.guoke.tradepost.market.Economy.current().craftPenalty;
-                    },
-                    rec -> isDish(rec.output())
-                            ? dev.guoke.tradepost.market.Cuisine.minPrice(rec.output(), rec.slots()) : 0,
-                    dev.guoke.tradepost.market.Economy.current().stepLabor);
-            CATALOG.setRecipePrices(prices);
-
-            // 菜与酒的池子：每个村庄的杂货位从这里抽，种类上千，几乎不会撞
-            java.util.TreeSet<String> dishes = new java.util.TreeSet<>();
-            for (var rec : recs) {
-                if (!prices.containsKey(rec.output())) continue;
-                if (isDish(rec.output())) dishes.add(rec.output());
-            }
-            CATALOG.setCuisinePool(new java.util.ArrayList<>(dishes));
-
-            recipeWorld = world;
-            try {
-                indexSeed = world.method_8412();
-            } catch (Throwable ignored) {
-                indexSeed = 0L;
-            }
-            recipeLoaded = true;
-            Tradepost.LOGGER.info("[tradepost] 配方定价：扫到 {} 个配方，{} 件物品拿到成本价（其中菜与酒 {} 种）",
-                    recs.size(), prices.size(), dishes.size());
-            dumpHotBasePrices();
+    /** 在同一个服务端回调内接纳结果。重载与退档解除旧任务的引用，过期结果没有发布入口。 */
+    private static void finishWarmUp() {
+        RecipePricer.Result result;
+        try {
+            result = WARM_RESULT.join();
+        } catch (java.util.concurrent.CompletionException failure) {
+            if (failure.getCause() instanceof Error fatal) throw fatal;
+            throw failure;
+        }
+        long started = System.nanoTime();
+        var recipes = WARM_BATCH.recipes();
+        var dishes = WARM_BATCH.cuisinePool(result.prices());
+        var decomp = dev.guoke.tradepost.market.Decompose.build(recipes, Bridge::basePrice,
+                dev.guoke.tradepost.market.Economy.current().worldMinBase, 6);
+        long seed = WARM_WORLD.method_8412();
+        dev.guoke.tradepost.market.Chain.setRecipes(recipes);
+        RecipePricer.publishDepths(result);
+        CATALOG.setRecipePrices(result.prices());
+        CATALOG.setCuisinePool(dishes);
+        RECIPES = recipes;
+        DECOMP = decomp;
+        INDEX_TABLE = null;
+        INDEX_STAMP = Long.MIN_VALUE;
+        indexSeed = seed;
+        recipeWorld = WARM_WORLD;
+        recipeLoaded = true;
+        resetPricingWork();
+        Tradepost.LOGGER.info("[tradepost] 定价完成 配方={} 商品={} 菜酒={} 扫描墙钟ms={} 分片峰值us={} 后台与等待ms={} 发布ms={}",
+                recipes.size(), result.prices().size(), dishes.size(), (submittedAt - scanStarted) / 1_000_000L,
+                longestSlice / 1_000L, (started - submittedAt) / 1_000_000L, (System.nanoTime() - started) / 1_000_000L);
+        if (Tradepost.LOGGER.isDebugEnabled()) dumpHotBasePrices();
     }
 
     /** 价格来源缩成一个词，审计表和命令行都用它（"为什么这件货是这个价"）。 */
@@ -2347,7 +2339,7 @@ public final class Bridge {
             new java.util.concurrent.ConcurrentHashMap<>();
 
     public static Ctx ctx(class_3218 world, int x, int y, int z) {
-        ensureRecipePrices(world);                    // 第一次到这里时把配方价算好（便宜的一次性开销）
+        ensureRecipePrices(world);                    // 沿用进服后的配方预热结果
         dev.guoke.tradepost.market.MarketData data = Tradepost.data();
         long seed = world.method_8412();
         long day = world.method_8532() / 24000L;
@@ -2981,7 +2973,7 @@ public final class Bridge {
         try {
             class_1792 it = item(itemId);
             return it != null && it.method_57347().method_57829(class_9334.field_50075) != null;
-        } catch (Throwable t) {
+        } catch (RuntimeException t) {
             return false;
         }
     }

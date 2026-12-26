@@ -58,6 +58,17 @@ public final class Categories {
         return new Categories(Map.of());
     }
 
+    /** 配方定价完成后，重建仅展示有价商品的货架。类别的名称和标签索引仍然有效。 */
+    public void invalidateListings() {
+        cache.clear();
+    }
+
+    /** 数据包重载会改变标签成员，退档也会更换注册表。 */
+    public void invalidate() {
+        invalidateListings();
+        priceIndex = null;
+    }
+
     /** dir 为 null 或没有 categories.json 时用 jar 内置的。 */
     public static Categories load(Path dir) {
         try (Reader r = open(dir)) {
@@ -110,9 +121,10 @@ public final class Categories {
                 if (MISC.equals(e.getKey())) continue;      // 兜底类自己不报价
                 double p = e.getValue().price();
                 if (p <= 0) continue;
-                for (String it : expand(cat, e.getKey())) built.putIfAbsent(it, p);
+                // 交易目录要用价格筛选，构建价格索引时只能读取未定价的名称和标签。
+                for (String it : build(cat, e.getValue(), true)) built.putIfAbsent(it, p);
             }
-            priceIndex = idx = built;
+            priceIndex = idx = Map.copyOf(built);
         }
         Double v = idx.get(itemId);
         return v == null ? 0 : v;
@@ -126,7 +138,7 @@ public final class Categories {
         if (c == null && !misc) return List.of();
         List<String> hit = cache.get(id);
         if (hit != null) return hit;
-        List<String> built = misc ? buildMisc(cat) : build(cat, c);
+        List<String> built = misc ? buildMisc(cat) : build(cat, c, false);
         cache.put(id, built);
         return built;
     }
@@ -153,7 +165,7 @@ public final class Categories {
         return out;
     }
 
-    private static List<String> build(Catalog cat, Cat c) {
+    private static List<String> build(Catalog cat, Cat c, boolean pricing) {
         LinkedHashSet<String> out = new LinkedHashSet<>();
         if (c.tags() != null) {
             for (String tag : c.tags()) {
@@ -163,7 +175,7 @@ public final class Categories {
         }
         List<Pattern> names = patterns(c.names());
         if (!names.isEmpty()) {
-            for (String item : cat.all()) {
+            for (String item : pricing ? cat.categoryIds() : cat.all()) {
                 if (anyMatch(names, item)) out.add(item);
             }
         }

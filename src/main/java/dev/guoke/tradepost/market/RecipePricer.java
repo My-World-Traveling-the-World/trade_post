@@ -82,9 +82,23 @@ public final class RecipePricer {
     public static Map<String, Double> compute(Set<String> fixed, List<Rec> recs, ToDoubleFunction<String> fallbackOf,
                                               ToDoubleFunction<Rec> bonus, ToDoubleFunction<Rec> minPrice,
                                               double stepLabor) {
+        Result result = calculate(fixed, recs, fallbackOf, bonus, minPrice, stepLabor);
+        publishDepths(result);
+        return result.prices();
+    }
+
+    public record Result(Map<String, Double> prices, Map<String, Integer> depths) {}
+
+    /** 只在服务端接纳本轮结果时发布深度。退出或重载丢弃的后台结果不会污染下一轮。 */
+    public static void publishDepths(Result result) {
+        LAST_DEPTH = result == null ? Map.of() : result.depths();
+    }
+
+    public static Result calculate(Set<String> fixed, List<Rec> recs, ToDoubleFunction<String> fallbackOf,
+                                   ToDoubleFunction<Rec> bonus, ToDoubleFunction<Rec> minPrice, double stepLabor) {
         Map<String, Double> calc = new HashMap<>();
         Map<String, Integer> depth = new HashMap<>();
-        if (recs == null || recs.isEmpty()) return calc;
+        if (recs == null || recs.isEmpty()) return new Result(calc, depth);
 
         for (int pass = 0; pass < PASSES; pass++) {
             for (Rec r : recs) {
@@ -135,8 +149,7 @@ public final class RecipePricer {
                 e.setValue(e.getValue() + depth.getOrDefault(e.getKey(), 0) * stepLabor);
             }
         }
-        LAST_DEPTH = depth;
-        return calc;
+        return new Result(calc, depth);
     }
 
     /** 材料价：权威价优先，其次上一轮算出来的配方价，最后保底价 */

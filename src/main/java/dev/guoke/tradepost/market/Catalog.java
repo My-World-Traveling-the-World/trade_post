@@ -24,6 +24,11 @@ public interface Catalog {
         return Collections.emptyList();
     }
 
+    /** 供价格索引按名称匹配的物品。实现中若 all 依赖定价，须提供独立的未定价目录。 */
+    default List<String> categoryIds() {
+        return all();
+    }
+
     /** 菜与酒的池子（配方扫描时收集）；每个村庄从里面抽一两道摆进杂货。 */
     default List<String> cuisines() {
         return Collections.emptyList();

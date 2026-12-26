@@ -16,7 +16,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-windows.ps1
 ### Jade 支持（可选）
 
 `client/jade/TradepostJadePlugin.java` 需要 Jade 的 API 才能编译。
-把 Jade 的 jar 复制成 `libs/jade-api.jar` 即可；没有它时脚本会跳过，但会编译失败——需要移除该文件或补上依赖。
+构建脚本优先读取 `libs/jade-api.jar`，缺少时从 `-Instance` 指向的实例 `mods` 下查找已启用的 Jade 包。运行时可选装 Jade。
+
+## 定价与回归
+
+类别默认价直接匹配物品目录中的标签和名称。集市展示时再筛选有价格的商品，防止首次定价时类别查询回到自身。玩家进服 100 刻后开始分批读取配方和物品属性，成本迭代在后台执行。服务端接收结果并发布价格、菜酒池和制作深度。数据包重载成功时重建，退出世界时清理。
+
+首次定价完成前潜行右键钟，会提前启动分片并提示玩家留在钟旁。价格就绪后每刻最多自动打开一个等待中的面板，每位玩家只保留最近一次点击。打开时会确认玩家、维度、交互距离、钟和当前容器。成交与外部同步查询需要确定价格时会接管剩余计算。
+
+运行 `tools/build-windows.ps1` 时加 `-TestPricing` 可核对初次类别匹配、禁售过滤、缓存失效、配方价格和制作深度。可用 `-Instance`、`-Libs`、`-LoaderVersion` 和 `-MixinVersion` 指定实例及本地依赖。
 
 ## 配置文件
 

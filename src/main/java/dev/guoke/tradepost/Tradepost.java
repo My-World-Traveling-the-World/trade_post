@@ -2,6 +2,7 @@ package dev.guoke.tradepost;
 
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import dev.guoke.tradepost.market.MarketData;
+import dev.guoke.tradepost.mc.BellBoardRequests;
 import dev.guoke.tradepost.mc.Bridge;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
@@ -143,6 +144,7 @@ public class Tradepost implements ModInitializer {
 
         // 物品标签要等数据包加载完才读得到（mod init 阶段是空的），所以拖到服务器启动后再扫
         net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            Bridge.clearCatalogCache();
             try {
                 var res = Bridge.generateAuto(false);
                 if (res != null && !res.drafts().isEmpty()) {
@@ -167,7 +169,17 @@ public class Tradepost implements ModInitializer {
             }
         });
 
-        // 配方定价预热：每 tick 推一小片（绝不放后台线程，见 Bridge.beginWarmUp 的注释）
+        // 退档开始即解除旧世界的定价任务，避免后台保存结束时清掉新世界的结果。
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPING.register(server ->
+                Bridge.clearCatalogCache());
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.END_DATA_PACK_RELOAD.register((server, manager, success) -> {
+            if (success) {
+                Bridge.clearCatalogCache();
+                Bridge.requestWarmUp(server.method_30002(), 100);
+            }
+        });
+
+        // 物品和标签在服务端分片读取，成本迭代在后台做，结果由服务端接收。
         net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_SERVER_TICK.register(server -> {
             // 卡死抓栈：每 tick 报一次平安，8 秒没 tick 就把线程栈写进 logs/
             try {
@@ -175,7 +187,8 @@ public class Tradepost implements ModInitializer {
             } catch (Throwable ignored) { }
             try {
                 Bridge.tickWarmUp();
-            } catch (Throwable t) {
+            } catch (RuntimeException t) {
+                Bridge.cancelWarmUp();
                 LOGGER.warn("[tradepost] 配方定价预热中断（不影响功能）", t);
             }
             // 成交后的"续摆"统一放到 tick 末尾：同一 tick 里重复落地的点击包才不会多结一次账
@@ -201,8 +214,8 @@ public class Tradepost implements ModInitializer {
             if (world.method_8608()) return net.minecraft.class_1269.field_5811;                    // 客户端：交给原版
             if (!player.method_5715()) return net.minecraft.class_1269.field_5811;                  // 不潜行：正常敲钟
             if (!Bridge.isBell(world, hit.method_17777())) return net.minecraft.class_1269.field_5811;
-            Bridge.openBoard((net.minecraft.class_3222) player);
-            return net.minecraft.class_1269.field_5812;                                              // 已开集市 → 不响铃
+            BellBoardRequests.request((net.minecraft.class_3222) player, hit.method_17777());
+            return net.minecraft.class_1269.field_5812;                                              // 已受理开市请求
         });
 
         // 集市 GUI 的网络包：S2C 价目表 / C2S 卖出（客户端没装本模组时服务端退化成聊天栏）
@@ -341,12 +354,13 @@ public class Tradepost implements ModInitializer {
                                     Bridge.clearCatalogCache();
                                     Bridge.clearStationCache();
                                     Bridge.clearVillageCache();
+                                    if (d != null) Bridge.requestWarmUp(ctx.getSource().method_9225(), 1);
                                     ctx.getSource().method_9226(() -> net.minecraft.class_2561.method_43470(
                                             "已重载：" + (d == null ? "失败，看日志" : d.summary())
                                             + (d != null && d.external ? "（外部目录）" : "（jar 内置）")), false);
                                     return 1;
                                 }))));
 
-        LOGGER.info("[tradepost] 初始化完成 (v0.1.0 垂直切片)");
+        LOGGER.info("[tradepost] 初始化完成");
     }
 }
