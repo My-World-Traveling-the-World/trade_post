@@ -26,6 +26,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-windows.ps1
 
 运行 `tools/build-windows.ps1` 时加 `-TestPricing` 可核对初次类别匹配、禁售过滤、缓存失效、配方价格和制作深度。可用 `-Instance`、`-Libs`、`-LoaderVersion` 和 `-MixinVersion` 指定实例及本地依赖。
 
+### 2026-12-27 进服定价分片
+
+实测扫描 9,090 条配方时，单次分片峰值为 563.178 毫秒。服务端现每读完一条配方就检查 2 毫秒目标，每刻最多取 400 条。单条模组回调会执行到返回，仍可能超过目标。下一轮可对照日志中的 `最慢配方`、单条用时、读取用时和属性采集用时，判断峰值来源。
+
+本次打包通过 `-TestPricing` 离线回归。2026 年 12 月 27 日 14:04:26（北京时间）已在 WAYFARING 客户端替换启用包。回读 SHA-256 为 `59f91ed507f9dffddcd129c96cd29703efe368bf97d6313cb628f90543cd74a6`。
+
 ## 配置文件
 
 运行时配置在游戏实例的 `config/tradepost/` 下：

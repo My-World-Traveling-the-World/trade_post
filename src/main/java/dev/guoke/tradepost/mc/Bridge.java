@@ -952,7 +952,7 @@ public final class Bridge {
             }
             // 首次交易需要确定价格，只接管剩余工作，已进入后台的纯数值迭代可以安全等待。
             if (WARM_SCAN != null) {
-                while (WARM_SCAN.step(500) > 0) { }
+                while (WARM_SCAN.getAsBoolean()) { }
                 submitPricing();
             }
             finishWarmUp();
@@ -1018,14 +1018,14 @@ public final class Bridge {
     }
 
     // 注册表、组件、TagKey 和世界只能由服务端读取。后台任务与服务器之间没有反向等待。
-    private interface Scanner { int step(int max); }
-    private static Scanner WARM_SCAN;
+    private static java.util.function.BooleanSupplier WARM_SCAN;
     private static PricingBatch WARM_BATCH;
     private static java.util.concurrent.CompletableFuture<RecipePricer.Result> WARM_RESULT;
     private static class_3218 WARM_WORLD;
     private static class_3218 WARM_PENDING;
     private static int WARM_DELAY;
-    private static long scanStarted, submittedAt, longestSlice;
+    private static long scanStarted, submittedAt, longestSlice, longestRecipe, longestRead;
+    private static String slowestRecipe;
 
     public static void cancelWarmUp() {
         BellBoardRequests.clear();
@@ -1058,24 +1058,31 @@ public final class Bridge {
     public static void beginWarmUp(class_3218 world) {
         if (world == null || WARM_WORLD != null || recipeLoaded && world == recipeWorld) return;
         scanStarted = System.nanoTime();
-        longestSlice = 0L;
+        longestSlice = longestRecipe = longestRead = 0L;
+        slowestRecipe = "-";
         var lookup = world.method_30349();
         var iter = world.method_8433().method_8126().iterator();
         var batch = new PricingBatch(CATALOG.fixedIds());
         WARM_WORLD = world;
         WARM_BATCH = batch;
-        WARM_SCAN = max -> {
-            int n = 0;
-            while (n < max && iter.hasNext()) {
-                n++;
-                var recipe = readRecipe(iter.next().comp_1933(), lookup);
-                if (recipe != null) batch.capture(recipe, CATALOG::seedValue, Bridge::isEdible, Bridge::isDish);
+        WARM_SCAN = () -> {
+            if (!iter.hasNext()) return false;
+            long start = System.nanoTime();
+            var entry = iter.next();
+            var recipe = readRecipe(entry.comp_1933(), lookup);
+            long read = System.nanoTime() - start;
+            if (recipe != null) batch.capture(recipe, CATALOG::seedValue, Bridge::isEdible, Bridge::isDish);
+            long elapsed = System.nanoTime() - start;
+            if (elapsed > longestRecipe) {
+                longestRecipe = elapsed;
+                longestRead = read;
+                slowestRecipe = entry.comp_1932().toString();
             }
-            return n;
+            return true;
         };
     }
 
-    /** 每刻采集至多 400 条，每 16 条检查一次 2 毫秒目标。纯计算未完成时留到下一刻。 */
+    /** 每条配方后检查 2 毫秒目标。单个模组的配方回调必须在服务端线程完整返回。 */
     public static void tickWarmUp() {
         BellBoardRequests.tick();
         if (WARM_PENDING != null) {
@@ -1090,13 +1097,12 @@ public final class Bridge {
         }
         if (WARM_SCAN == null) return;
         long start = System.nanoTime();
-        for (int done = 0; done < 400 && System.nanoTime() - start < 2_000_000L; ) {
-            int scanned = WARM_SCAN.step(16);
-            if (scanned == 0) {
+        for (int done = 0; done < 400; done++) {
+            if (!WARM_SCAN.getAsBoolean()) {
                 submitPricing();
                 break;
             }
-            done += scanned;
+            if (System.nanoTime() - start >= 2_000_000L) break;
         }
         longestSlice = Math.max(longestSlice, System.nanoTime() - start);
     }
@@ -1137,6 +1143,8 @@ public final class Bridge {
         Tradepost.LOGGER.info("[tradepost] 定价完成 配方={} 商品={} 菜酒={} 扫描墙钟ms={} 分片峰值us={} 后台与等待ms={} 发布ms={}",
                 recipes.size(), result.prices().size(), dishes.size(), (submittedAt - scanStarted) / 1_000_000L,
                 longestSlice / 1_000L, (started - submittedAt) / 1_000_000L, (System.nanoTime() - started) / 1_000_000L);
+        Tradepost.LOGGER.info("[tradepost] 最慢配方={} 单条us={} 配方读取us={} 属性采集us={}",
+                slowestRecipe, longestRecipe / 1_000L, longestRead / 1_000L, (longestRecipe - longestRead) / 1_000L);
         if (Tradepost.LOGGER.isDebugEnabled()) dumpHotBasePrices();
     }
 
