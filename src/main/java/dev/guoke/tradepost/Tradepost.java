@@ -144,6 +144,7 @@ public class Tradepost implements ModInitializer {
 
         // 物品标签要等数据包加载完才读得到（mod init 阶段是空的），所以拖到服务器启动后再扫
         net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            dev.guoke.tradepost.mc.TickWatch.start();
             Bridge.clearCatalogCache();
             try {
                 var res = Bridge.generateAuto(false);
@@ -170,8 +171,10 @@ public class Tradepost implements ModInitializer {
         });
 
         // 退档开始即解除旧世界的定价任务，避免后台保存结束时清掉新世界的结果。
-        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPING.register(server ->
-                Bridge.clearCatalogCache());
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            dev.guoke.tradepost.mc.TickWatch.stop();
+            Bridge.clearCatalogCache();
+        });
         net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.END_DATA_PACK_RELOAD.register((server, manager, success) -> {
             if (success) {
                 Bridge.clearCatalogCache();

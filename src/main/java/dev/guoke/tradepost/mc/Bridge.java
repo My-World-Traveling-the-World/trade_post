@@ -471,12 +471,23 @@ public final class Bridge {
                     class_2960 key = ITEMS.method_10221(item);
                     if (key == null || item.method_7882() <= 1) continue;
                     String id = key.toString();
-                    if ("minecraft:air".equals(id) || "minecraft:emerald".equals(id)
-                            || "minecraft:emerald_block".equals(id) || bannedItem(id)) continue;
+                    if (excludedCurrencyOrAir(id) || bannedItem(id)) continue;
                     out.add(id);
                 }
                 return categoryIds = List.copyOf(out);
             }
+        }
+
+        private static boolean excludedCurrencyOrAir(String id) {
+            return "minecraft:air".equals(id) || "minecraft:emerald".equals(id)
+                    || "minecraft:emerald_block".equals(id);
+        }
+
+        @Override
+        public boolean hasCategoryId(String id) {
+            if (excludedCurrencyOrAir(id) || bannedItem(id)) return false;
+            class_1792 value = item(id);
+            return value != null && value.method_7882() > 1 && id.equals(String.valueOf(ITEMS.method_10221(value)));
         }
 
         /** 黑名单里"整标签"拉黑的物品集合（把 #c:tools 这类展开成具体 id），懒加载一次。 */

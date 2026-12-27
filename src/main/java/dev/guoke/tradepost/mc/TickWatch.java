@@ -25,40 +25,44 @@ public final class TickWatch {
     private static final long STALL_MS = 8000L;      // 服务端 8 秒没 tick 就当卡住
     private static final long REPEAT_MS = 30000L;    // 同一次卡顿里最多每 30 秒抓一份
 
-    private static volatile long last = System.nanoTime();
-    private static volatile boolean armed = false;
-    private static volatile long lastDump = 0L;
-    private static boolean started = false;
+    private static volatile TickWatch active;
+    private final Thread watcher = new Thread(this::loop, "tradepost-tickwatch");
+    private volatile long last;
 
     private TickWatch() { }
 
-    /** 服务端每 tick 报一次平安。第一次调用时顺手把守护线程拉起来。 */
+    /** 每次进档独立计时。首次 tick 前的世界预热仍在进行，不能当成失去心跳。 */
+    public static synchronized void start() {
+        stop();
+        var session = new TickWatch();
+        session.watcher.setDaemon(true);
+        session.watcher.setPriority(Thread.MIN_PRIORITY);
+        active = session;
+        session.watcher.start();
+    }
+
+    public static synchronized void stop() {
+        var session = active;
+        active = null;
+        if (session != null) session.watcher.interrupt();
+    }
+
     public static void beat() {
-        last = System.nanoTime();
-        if (!armed) {
-            armed = true;
-            start();
-        }
+        var session = active;
+        if (session != null) session.last = System.nanoTime();
     }
 
-    private static synchronized void start() {
-        if (started) return;
-        started = true;
-        Thread t = new Thread(TickWatch::loop, "tradepost-tickwatch");
-        t.setDaemon(true);
-        t.setPriority(Thread.MIN_PRIORITY);
-        t.start();
-    }
-
-    private static void loop() {
-        while (true) {
+    private void loop() {
+        long lastDump = 0;
+        while (active == this) {
             try {
                 Thread.sleep(2000L);
             } catch (InterruptedException e) {
                 return;
             }
-            if (!armed) continue;
-            long ms = (System.nanoTime() - last) / 1_000_000L;
+            long heartbeat = last;
+            if (heartbeat == 0 || active != this) continue;
+            long ms = (System.nanoTime() - heartbeat) / 1_000_000L;
             if (ms < STALL_MS) continue;
             long now = System.nanoTime();
             if (lastDump != 0L && (now - lastDump) / 1_000_000L < REPEAT_MS) continue;
@@ -71,7 +75,7 @@ public final class TickWatch {
         }
     }
 
-    private static void dump(long stallMs) {
+    private void dump(long stallMs) {
         String stamp = LocalTime.now().format(DateTimeFormatter.ofPattern("HHmmss"));
         Path dir = Paths.get("logs");
         Path file = dir.resolve("tradepost-hang-" + stamp + ".txt").toAbsolutePath();
@@ -96,6 +100,7 @@ public final class TickWatch {
             if (st.length > lim) sb.append("\t... 共 ").append(st.length).append(" 帧\n");
             sb.append('\n');
         }
+        if (active != this) return;
         try {
             Files.createDirectories(dir);
             try (PrintWriter w = new PrintWriter(Files.newBufferedWriter(file, StandardCharsets.UTF_8))) {

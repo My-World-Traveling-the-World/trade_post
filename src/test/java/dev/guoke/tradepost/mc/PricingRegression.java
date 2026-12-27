@@ -36,6 +36,16 @@ public final class PricingRegression {
                     || catalog.value("berry") != 4.5) throw new AssertionError("定价或排除条件失效");
             data.invalidate();
             if (catalog.value("apple") != 2.5 || catalog.calls != 1) throw new AssertionError("重载发生重入");
+            data.invalidate();
+            var one = new Catalog() {
+                int checks;
+                public List<String> expand(String id) { return List.of("apple", "berry"); }
+                public boolean hasCategoryId(String id) { checks++; return id.endsWith("apple"); }
+                public List<String> categoryIds() { throw new AssertionError("按件定价不应遍历注册表"); }
+                public double value(String id) { return data.priceOf(this, id); }
+            };
+            if (one.value("apple") != 2.5 || one.value("berry") != 4.5 || one.value("rotten_apple") != 0
+                    || one.value("apple") != 2.5 || one.checks != 3) throw new AssertionError("按件缓存或匹配顺序错误");
         } finally {
             Files.deleteIfExists(file);
             Files.deleteIfExists(directory);
@@ -62,6 +72,16 @@ public final class PricingRegression {
         RecipePricer.publishDepths(fresh.calculate());
         stale.join();
         if (RecipePricer.depthOf("stick") != 0) throw new AssertionError("旧任务污染下一轮");
-        System.out.println("PASS tradepost: catalog, exclusions, reload, pricing parity, publication");
+        for (int i = 0; i < 2; i++) {
+            TickWatch.start();
+            TickWatch.beat();
+            Thread watcher = Thread.getAllStackTraces().keySet().stream()
+                    .filter(t -> t.getName().equals("tradepost-tickwatch")).findFirst().orElseThrow();
+            TickWatch.stop();
+            TickWatch.beat();
+            watcher.join(2000L);
+            if (watcher.isAlive()) throw new AssertionError("退出世界后仍在监测旧心跳");
+        }
+        System.out.println("PASS tradepost: catalog, exclusions, single-item pricing, reload, pricing parity, publication, tickwatch restart");
     }
 }

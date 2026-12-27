@@ -47,8 +47,8 @@ public final class Categories {
 
     private final Map<String, Cat> map;
     private final Map<String, List<String>> cache = new ConcurrentHashMap<>();
-    /** 物品 id → 它所属类别的默认价（第一个认领它的类别说了算），首次用到时建一次 */
-    private volatile Map<String, Double> priceIndex;
+    /** 每次重载独立持有已展开的规则和已查询的价格，避免第一次查价扫描全物品表。 */
+    private volatile PriceIndex priceIndex;
 
     private Categories(Map<String, Cat> map) {
         this.map = map == null ? Map.of() : map;
@@ -64,7 +64,7 @@ public final class Categories {
     }
 
     /** 数据包重载会改变标签成员，退档也会更换注册表。 */
-    public void invalidate() {
+    public synchronized void invalidate() {
         invalidateListings();
         priceIndex = null;
     }
@@ -114,20 +114,34 @@ public final class Categories {
      */
     public double priceOf(Catalog cat, String itemId) {
         if (cat == null || itemId == null) return 0;
-        Map<String, Double> idx = priceIndex;
+        PriceIndex idx = priceIndex;
         if (idx == null) {
-            Map<String, Double> built = new LinkedHashMap<>();
-            for (Map.Entry<String, Cat> e : map.entrySet()) {
-                if (MISC.equals(e.getKey())) continue;      // 兜底类自己不报价
-                double p = e.getValue().price();
-                if (p <= 0) continue;
-                // 交易目录要用价格筛选，构建价格索引时只能读取未定价的名称和标签。
-                for (String it : build(cat, e.getValue(), true)) built.putIfAbsent(it, p);
+            synchronized (this) {
+                if (priceIndex == null) {
+                    List<Rule> rules = new ArrayList<>();
+                    map.forEach((id, c) -> {
+                        if (!MISC.equals(id) && c.price() > 0) rules.add(rule(cat, c));
+                    });
+                    priceIndex = new PriceIndex(rules, new ConcurrentHashMap<>());
+                }
+                idx = priceIndex;
             }
-            priceIndex = idx = Map.copyOf(built);
         }
-        Double v = idx.get(itemId);
-        return v == null ? 0 : v;
+        return idx.price(cat, itemId);
+    }
+
+    private record PriceIndex(List<Rule> rules, Map<String, Double> prices) {
+        double price(Catalog cat, String id) {
+            return prices.computeIfAbsent(id, item -> {
+                if (cat.banned(item)) return 0.0;
+                boolean named = cat.hasCategoryId(item);
+                for (Rule rule : rules) {
+                    if ((rule.tags.contains(item) || named && anyMatch(rule.names, item))
+                            && !rule.excludes(item)) return rule.price;
+                }
+                return 0.0;
+            });
+        }
     }
 
     /** 类别 → 具体物品 id。结果按类别缓存一次（配置重载会新建实例，缓存自然失效）。 */
@@ -138,7 +152,7 @@ public final class Categories {
         if (c == null && !misc) return List.of();
         List<String> hit = cache.get(id);
         if (hit != null) return hit;
-        List<String> built = misc ? buildMisc(cat) : build(cat, c, false);
+        List<String> built = misc ? buildMisc(cat) : build(cat, c);
         cache.put(id, built);
         return built;
     }
@@ -165,7 +179,14 @@ public final class Categories {
         return out;
     }
 
-    private static List<String> build(Catalog cat, Cat c, boolean pricing) {
+    private record Rule(Set<String> tags, List<Pattern> names, Set<String> drop,
+                        List<Pattern> exclusions, double price) {
+        boolean excludes(String id) {
+            return drop.contains(id) || anyMatch(exclusions, id);
+        }
+    }
+
+    private static Rule rule(Catalog cat, Cat c) {
         LinkedHashSet<String> out = new LinkedHashSet<>();
         if (c.tags() != null) {
             for (String tag : c.tags()) {
@@ -173,31 +194,29 @@ public final class Categories {
                 out.addAll(cat.expand(tag));
             }
         }
-        List<Pattern> names = patterns(c.names());
-        if (!names.isEmpty()) {
-            for (String item : pricing ? cat.categoryIds() : cat.all()) {
-                if (anyMatch(names, item)) out.add(item);
-            }
-        }
-        if (out.isEmpty()) return List.of();
-
         Set<String> drop = new LinkedHashSet<>();
+        List<Pattern> exNames = new ArrayList<>();
         if (c.exclude() != null) {
-            List<Pattern> exNames = new ArrayList<>();
             for (String e : c.exclude()) {
                 if (e == null || e.isBlank()) continue;
                 if (e.startsWith("#")) drop.addAll(cat.expand(e));
                 else exNames.add(compile(e));
             }
-            if (!exNames.isEmpty()) {
-                for (String item : out) {
-                    if (anyMatch(exNames, item)) drop.add(item);
-                }
+        }
+        return new Rule(out, patterns(c.names()), drop, exNames, c.price());
+    }
+
+    private static List<String> build(Catalog cat, Cat c) {
+        Rule rule = rule(cat, c);
+        var out = new LinkedHashSet<>(rule.tags);
+        if (!rule.names.isEmpty()) {
+            for (String item : cat.all()) {
+                if (anyMatch(rule.names, item)) out.add(item);
             }
         }
         List<String> list = new ArrayList<>(out.size());
         for (String item : out) {
-            if (drop.contains(item)) continue;
+            if (rule.excludes(item)) continue;
             if (cat.banned(item)) continue;
             list.add(item);
         }

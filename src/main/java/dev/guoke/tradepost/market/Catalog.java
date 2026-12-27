@@ -29,6 +29,11 @@ public interface Catalog {
         return all();
     }
 
+    /** 单件定价时只判断这件货能否参加名称匹配。标签认领允许包含目录外物品。 */
+    default boolean hasCategoryId(String id) {
+        return categoryIds().contains(id);
+    }
+
     /** 菜与酒的池子（配方扫描时收集）；每个村庄从里面抽一两道摆进杂货。 */
     default List<String> cuisines() {
         return Collections.emptyList();
