@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.ToDoubleFunction;
 
 /**
@@ -17,6 +18,20 @@ public final class IndexGraph {
 
     private IndexGraph() {}
 
+    private record Material(String id, double base) {}
+
+    private record Weights(List<Material> inputs, double total) {
+        double weighted(Map<String, Double> index, ToDoubleFunction<String> own) {
+            double sum = 0;
+            for (Material input : inputs) {
+                Double inherited = index.get(input.id());
+                double value = inherited != null ? inherited : own.applyAsDouble(input.id());
+                sum += input.base() * value;
+            }
+            return sum / total;
+        }
+    }
+
     public static Map<String, Double> build(List<RecipePricer.Rec> recs,
                                             ToDoubleFunction<String> ownIndex,
                                             ToDoubleFunction<String> baseOf,
@@ -27,22 +42,37 @@ public final class IndexGraph {
         // 一个产物常常有很多条配方（原版配方 + 各模组同名配方 + 拆包配方）。
         // 这里**不挑最便宜的一条**：只要有任何一条配方用的材料崩了，这个产物就该跟着崩，
         // 否则玩家换个配方合成就能绕开全球饱和。所以取所有配方里加权指数最低的那个。
-        Map<String, List<RecipePricer.Rec>> byOut = new HashMap<>();
+        Map<String, List<Weights>> byOut = new HashMap<>();
         Map<String, Double> ownCache = new HashMap<>();
         ToDoubleFunction<String> own = id -> ownCache.computeIfAbsent(id, ownIndex::applyAsDouble);
 
+        // 本次重建中只有指数会随轮次变化。底价按物品读一次，各槽只选一次最便宜的材料。
+        Map<String, Material> materials = new HashMap<>();
+        Function<String, Material> read = id -> new Material(id, baseOf.applyAsDouble(id));
         for (RecipePricer.Rec r : recs) {
             if (r == null || r.output() == null || r.count() <= 0) continue;
-            if (unitCost(r, baseOf) <= 0) continue;      // 材料全无价的配方（运行时生成的怪配方）跳过
-            byOut.computeIfAbsent(r.output(), k -> new ArrayList<>()).add(r);
+            List<Material> inputs = new ArrayList<>(r.slots().size());
+            double total = 0;
+            for (List<String> slot : r.slots()) {
+                Material best = null;
+                for (String id : slot) {
+                    Material candidate = materials.computeIfAbsent(id, read);
+                    if (candidate.base() > 0 && (best == null || candidate.base() < best.base())) best = candidate;
+                }
+                if (best == null) continue;
+                inputs.add(best);
+                total += best.base();
+            }
+            if (total / r.count() <= 0) continue;
+            byOut.computeIfAbsent(r.output(), k -> new ArrayList<>()).add(new Weights(inputs, total));
         }
 
         int n = Math.max(1, passes);
         for (int pass = 0; pass < n; pass++) {
-            for (Map.Entry<String, List<RecipePricer.Rec>> e : byOut.entrySet()) {
+            for (Map.Entry<String, List<Weights>> e : byOut.entrySet()) {
                 double best = -1;
-                for (RecipePricer.Rec r : e.getValue()) {
-                    double w = weighted(r, out, own, baseOf);
+                for (Weights weights : e.getValue()) {
+                    double w = weights.weighted(out, own);
                     if (w > 0 && (best < 0 || w < best)) best = w;
                 }
                 if (best < 0) continue;
@@ -52,43 +82,5 @@ public final class IndexGraph {
             }
         }
         return out;
-    }
-
-    private static double unitCost(RecipePricer.Rec r, ToDoubleFunction<String> baseOf) {
-        double sum = 0;
-        for (List<String> slot : r.slots()) {
-            double b = cheapest(slot, baseOf);
-            if (b <= 0) continue;
-            sum += b;
-        }
-        return sum <= 0 ? 0 : sum / r.count();
-    }
-
-    private static double weighted(RecipePricer.Rec r, Map<String, Double> idx,
-                                   ToDoubleFunction<String> own, ToDoubleFunction<String> baseOf) {
-        double sumW = 0, sum = 0;
-        for (List<String> slot : r.slots()) {
-            double bestBase = Double.MAX_VALUE;
-            String bestId = null;
-            for (String id : slot) {
-                double b = baseOf.applyAsDouble(id);
-                if (b > 0 && b < bestBase) { bestBase = b; bestId = id; }
-            }
-            if (bestId == null) continue;
-            double i = idx.containsKey(bestId) ? idx.get(bestId) : own.applyAsDouble(bestId);
-            sumW += bestBase;
-            sum += bestBase * i;
-        }
-        if (sumW <= 0) return -1;
-        return sum / sumW;
-    }
-
-    private static double cheapest(List<String> slot, ToDoubleFunction<String> baseOf) {
-        double best = 0;
-        for (String id : slot) {
-            double b = baseOf.applyAsDouble(id);
-            if (b > 0 && (best <= 0 || b < best)) best = b;
-        }
-        return best;
     }
 }

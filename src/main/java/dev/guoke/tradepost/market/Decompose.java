@@ -72,7 +72,8 @@ public final class Decompose {
         }
         List<Part> leaf = List.of(new Part(item, 1.0));
         List<RecipePricer.Rec> cands = byOut.get(item);
-        if (depth <= 0 || cands == null || baseOf.applyAsDouble(item) <= 0) {
+        double own = depth > 0 && cands != null ? baseOf.applyAsDouble(item) : 0;
+        if (own <= 0) {
             if (path.isEmpty()) memo.put(item, leaf);
             return leaf;
         }
@@ -81,7 +82,6 @@ public final class Decompose {
         // 理由：整合包里有大量畸形配方（铜板换钻石、硬币换绿宝石、蛋糕切八块再拼回去），
         // 取最便宜会一路掉进垃圾材料里，等于没拆。所以优先取材料总价不超过自身价值 1.5 倍里最贵的，
         // 实在没有（说明所有配方都比它贵很多）再退回最便宜的那条。
-        double own = baseOf.applyAsDouble(item);
         double ceiling = own * 1.5;
         RecipePricer.Rec best = null;
         double bestTotal = -1;
@@ -110,6 +110,8 @@ public final class Decompose {
         }
 
         Map<String, Double> acc = new HashMap<>();
+        // 只有同一父配方的各槽共享路径和剩余深度。重复材料只拆一次，仍按原槽序逐份记账。
+        Map<String, List<Part>> children = new HashMap<>();
         double share = 1.0 / best.count();
         path.add(item);
         for (List<String> slot : best.slots()) {
@@ -120,9 +122,9 @@ public final class Decompose {
                 if (b > 0 && b < cheapest) { cheapest = b; m = id; }
             }
             if (m == null) continue;
-            List<Part> sub = (!path.contains(m) && depth > 1)
-                    ? resolve(m, depth - 1, path)
-                    : List.of(new Part(m, 1.0));
+            List<Part> sub = children.computeIfAbsent(m, id -> depth > 1 && !path.contains(id)
+                    ? resolve(id, depth - 1, path)
+                    : List.of(new Part(id, 1.0)));
             for (Part p : sub) acc.merge(p.item(), p.count() * share, Double::sum);
         }
         path.remove(item);
