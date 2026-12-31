@@ -11,7 +11,7 @@ Minecraft 1.21.1 / Fabric 的村庄集市模组：蹲下右键钟打开集市，
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-windows.ps1
 ```
 
-产物：`build\libs\tradepost-0.2.1.jar`
+产物为 `build\libs\tradepost-0.2.2.jar`。
 
 ### Jade 支持（可选）
 
@@ -19,6 +19,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-windows.ps1
 构建脚本优先读取 `libs/jade-api.jar`，缺少时从 `-Instance` 指向的实例 `mods` 下查找已启用的 Jade 包。运行时可选装 Jade。
 
 ## 定价与回归
+
+### 2026-12-31 单人暂停心跳
+
+0.2.2 在集成服务器完成一轮暂停处理后报告心跳。常规运行仍使用 `END_SERVER_TICK`，只接收当前会话服务器线程的报告。暂停处理本身卡住超过 8 秒时，监测线程仍可抓栈。局域网开放期间由游戏的实际暂停状态决定是否上报。客户端专用注入在 `tradepost.mixins.json` 的 `client` 列表中。
 
 类别兜底价按物品首次查询计算。加载标签与名称规则后，按配置顺序选中首个有效类别并缓存结果，保留排除规则、黑名单和显式定价优先级。集市展示时再筛选有价商品。玩家进服 100 刻后开始分批读取配方和物品属性，成本迭代在后台执行。服务端接收结果并发布价格、菜酒池和制作深度，随后刷新货架。数据包重载成功时重建，退出世界时清理。
 

@@ -9,7 +9,9 @@
     "MerchantScreenHandlerMixin",
     "OfferClampMixin"
   ],
-  "client": [],
+  "client": [
+    "IntegratedServerHeartbeatMixin"
+  ],
   "injectors": {
     "defaultRequire": 1
   }

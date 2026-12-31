@@ -17,7 +17,7 @@ import java.util.Map;
  *
  * 背景：2026-11-13 03:11 那次整局卡死，服务端连每 60 秒一次的分块遥测都停了，
  * 但因为进程被强制关闭，jstack 抓不到、也没有 crash-report，只能靠猜。
- * 这个类就住在游戏进程里：END_SERVER_TICK 每 tick 调一次 beat()，
+ * 正常运行由 END_SERVER_TICK 报心跳，单机暂停由集成服务器每轮返回时报告，
  * 独立守护线程发现超过 8 秒没有 beat 就把所有线程栈写进 logs/tradepost-hang-*.txt。
  * 只读、只写文件，不改任何游戏状态；开销是每 tick 一次 volatile 写。
  */
@@ -26,6 +26,7 @@ public final class TickWatch {
     private static final long REPEAT_MS = 30000L;    // 同一次卡顿里最多每 30 秒抓一份
 
     private static volatile TickWatch active;
+    private final Thread serverThread = Thread.currentThread();
     private final Thread watcher = new Thread(this::loop, "tradepost-tickwatch");
     private volatile long last;
 
@@ -49,7 +50,7 @@ public final class TickWatch {
 
     public static void beat() {
         var session = active;
-        if (session != null) session.last = System.nanoTime();
+        if (session != null && session.serverThread == Thread.currentThread()) session.last = System.nanoTime();
     }
 
     private void loop() {
@@ -63,7 +64,7 @@ public final class TickWatch {
             long heartbeat = last;
             if (heartbeat == 0 || active != this) continue;
             long ms = (System.nanoTime() - heartbeat) / 1_000_000L;
-            if (ms < STALL_MS) continue;
+            if (ms < STALL_MS || heartbeat != last) continue;
             long now = System.nanoTime();
             if (lastDump != 0L && (now - lastDump) / 1_000_000L < REPEAT_MS) continue;
             lastDump = now;
