@@ -1,6 +1,12 @@
-# tradepost
+# ![云游四海 · 村庄交易站 · TRADE POST](docs/plaincraft-cover.png)
 
-Minecraft 1.21.1 / Fabric 的村庄集市模组：蹲下右键钟打开集市，按村做动态定价、收购、汇兑、捐赠与秘宝。
+**[云游四海](https://github.com/My-World-Traveling-the-World)**　·　Minecraft 1.21.1　·　Fabric　·　Java 21　·　`0.2.2`
+
+带上沿途收集的物品，**蹲下右击村钟**查看当地收购价。配方定价会复用相同材料的计算结果，单人暂停时也会维护服务器心跳。
+
+集市按村庄分别定价，提供收购、汇兑、捐赠和秘宝交易。
+
+[![村庄集市商品列表设计预览](docs/ui-market-list.png)](docs/ui-market-list.png)
 
 ## 构建
 
@@ -64,3 +70,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-windows.ps1
 ## 许可
 
 （待定）
+
+---
+
+[公开项目目录](https://github.com/My-World-Traveling-the-World/.github/blob/main/README.md)　·　[许可文件](LICENSE)
