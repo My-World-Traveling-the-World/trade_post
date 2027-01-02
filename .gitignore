@@ -6,6 +6,7 @@ out/
 # 运行目录（dev client 的存档、日志）
 run/
 logs/
+*.tmpdir/
 
 # 本地依赖：把 Jade 的 jar 放这里，构建脚本会用到
 libs/*.jar
